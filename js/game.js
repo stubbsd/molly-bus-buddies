@@ -106,6 +106,17 @@ export function settle(state, start = 0) {
       events.push({ type: "enter", colour: p });
     }
   };
+  // A bus that is already full drives off first. (v11: a tap made while the screen
+  // was between a bus's last boarder and its departure used to leave that full bus
+  // in its bay for ever, so the bays silted up and an empty bus had nobody to take.)
+  for (let b = 0; b < state.bays.length; b++) {
+    const bay = state.bays[b];
+    if (bay && bay.filled >= bay.capacity) {
+      state.bays[b] = null;
+      state.departed.push(bay.id);
+      events.push({ type: "depart", bay: b, busId: bay.id, colour: bay.colour });
+    }
+  }
   fill();
   peak = Math.max(peak, occupiedBayCount(state));
   let n = state.loop.length;
@@ -205,16 +216,40 @@ export function hasFreeBay(state) {
 /** Moves that put a bus into a free bay (sending a bus when every bay is full loses instead). */
 export function legalMoves(state) {
   if (state.lost || isWon(state) || !hasFreeBay(state)) return [];
-  return state.parked.filter((b) => isUnblocked(b, state.parked));
+  return state.parked.filter((b) => isUnblocked(b, state.parked) && !wouldStrand(state, b.id));
 }
 
-/** Why a tap is not a normal move: null if it parks in a bay, else "blocked" | "full" | "over" | "missing". */
+/** Bays all full and nobody on the ring can board: a dead end (only Undo helps). */
+function strandedNow(state) {
+  return !state.lost && !isWon(state) && !hasFreeBay(state) && !canAnyoneBoard(state);
+}
+
+/**
+ * v11: would sending this bus now leave the game in a dead end? We place it, let
+ * everyone board who can, and look: if every bay is then full and nobody on the
+ * ring matches any of those buses, the level could never be finished. Such a tap
+ * is refused gently (the bus wobbles and stays put). Never removes a winning move.
+ */
+export function wouldStrand(state, busId) {
+  const bus = state.parked.find((b) => b.id === busId);
+  if (!bus || !hasFreeBay(state)) return false;
+  const next = clone(state);
+  next.parked = next.parked.filter((b) => b.id !== busId);
+  next.tick += 1;
+  const bay = next.bays.findIndex((b) => b === null);
+  next.bays[bay] = { id: bus.id, colour: bus.colour, capacity: bus.capacity, filled: 0, arrivedAt: next.tick };
+  settle(next);
+  return strandedNow(next);
+}
+
+/** Why a tap is not a normal move: null if it parks in a bay, else "blocked" | "full" | "nope" (it would strand the level) | "over" | "missing". */
 export function tapProblem(state, busId) {
   if (state.lost || isWon(state)) return "over";
   const bus = state.parked.find((b) => b.id === busId);
   if (!bus) return "missing";
   if (!isUnblocked(bus, state.parked)) return "blocked";
   if (!hasFreeBay(state)) return "full";
+  if (wouldStrand(state, busId)) return "nope";
   return null;
 }
 
@@ -267,7 +302,8 @@ export function canAnyoneBoard(state) {
 export function isStuck(state) {
   if (isWon(state) || state.lost) return false;
   if (canAnyoneBoard(state)) return false;
-  return !hasFreeBay(state);
+  // v11: also stuck when bays are free but every bus that could drive out would strand the level.
+  return !hasFreeBay(state) || legalMoves(state).length === 0;
 }
 
 /**
@@ -351,7 +387,8 @@ export function replayEvents(base, events) {
  */
 export function sessionTapAt(session, busId, world = null, start = 0) {
   const problem = tapProblem(session.state, busId);
-  if (problem && problem !== "full") return { moved: false, problem };
+  // With a world on screen, the dead-end test below runs against that world instead.
+  if (problem && problem !== "full" && !(problem === "nope" && world)) return { moved: false, problem };
   if (problem === "full") return sessionTap(session, busId);
   if (world && !hasFreeBay(world)) return { moved: false, problem: "busy" };
   const before = clone(session.state);
@@ -365,6 +402,7 @@ export function sessionTapAt(session, busId, world = null, start = 0) {
   next.bays[bay] = { id: bus.id, colour: bus.colour, capacity: bus.capacity, filled: 0, arrivedAt: next.tick };
   const base = clone(next);
   const { events } = settle(next, start);
+  if (strandedNow(next)) return { moved: false, problem: "nope" };
   session.undoStack.push(before);
   session.state = next;
   return { moved: true, bay, events, lost: false, before, base };

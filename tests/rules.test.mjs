@@ -5,7 +5,7 @@ import {
   peopleMatchSeats, createSession, sessionTap, sessionUndo, seatsLeft, frontColour, parkedFromLevel,
 } from "../js/game.js";
 import { BUS, lenOf, blocks, blockerMap, overlaps, busCorners, sweepCorners, peel, firstOverlap } from "../js/park.js";
-import { loadLevel, allLevels } from "./helpers.mjs";
+import { loadLevel, allLevels, forceSend } from "./helpers.mjs";
 
 // Small hand-built levels so each rule is tested on its own. Positions are in level
 // units; angle is degrees clockwise from up (the roof arrow).
@@ -146,7 +146,7 @@ test("on every shipped level, mystery buses start hidden, from level 6 on", () =
 });
 
 // ---- 5. out of room ----
-function fiveFullBays() {
+async function fiveFullBays() {
   // One red boards the first red bus; the other four sit empty. The greens and
   // blues on the ring go all the way round without a matching bus, so the five
   // bays stay full and the level is stuck.
@@ -155,12 +155,19 @@ function fiveFullBays() {
     bus("b1", "blue", apart(5)), bus("g1", "green", apart(6), 5, 0, 20),
   ]);
   const s = createSession(level);
-  for (const id of ["r1", "r2", "r3", "r4", "r5"]) assert.equal(sessionTap(s, id).moved, true);
+  for (const id of ["r1", "r2", "r3", "r4"]) assert.equal(sessionTap(s, id).moved, true);
+  // v11: the fifth empty red bus would fill the last bay with nobody to take it, so it is refused.
+  assert.equal(tapProblem(s.state, "r5"), "nope");
+  const r = sessionTap(s, "r5");
+  assert.equal(r.moved, false);
+  assert.equal(r.problem, "nope");
+  assert.ok(s.state.parked.some((b) => b.id === "r5"), "the refused bus stays put");
+  await forceSend(s, "r5"); // an old save could still hold this dead end
   return s;
 }
 
-test("five full bays with nobody able to board is the stuck state", () => {
-  const s = fiveFullBays();
+test("five full bays with nobody able to board is the stuck state", async () => {
+  const s = await fiveFullBays();
   assert.ok(s.state.bays.every(Boolean));
   assert.equal(isStuck(s.state), true);
   assert.equal(isLost(s.state), false);
@@ -168,8 +175,8 @@ test("five full bays with nobody able to board is the stuck state", () => {
   assert.equal(tapProblem(s.state, "b1"), "full");
 });
 
-test("sending another bus out when every bay is full loses; the bus stays put and Undo takes it back", () => {
-  const s = fiveFullBays();
+test("sending another bus out when every bay is full loses; the bus stays put and Undo takes it back", async () => {
+  const s = await fiveFullBays();
   const snap = JSON.parse(JSON.stringify(s.state));
   const r = sessionTap(s, "b1");
   assert.equal(r.moved, true);
@@ -184,8 +191,8 @@ test("sending another bus out when every bay is full loses; the bus stays put an
   assert.deepEqual(s.state, snap);
 });
 
-test("a blocked bus still only bumps when the bays are full (it is not sent out)", () => {
-  const s = fiveFullBays();
+test("a blocked bus still only bumps when the bays are full (it is not sent out)", async () => {
+  const s = await fiveFullBays();
   const g1 = s.state.parked.find((b) => b.id === "g1");
   s.state.parked.push({ id: "x", colour: "green", capacity: 4, x: g1.x, y: g1.y + BUS.len + 0.12, angle: 0, mystery: false });
   assert.equal(tapProblem(s.state, "x"), "blocked");

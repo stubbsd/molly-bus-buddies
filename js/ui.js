@@ -77,5 +77,5 @@ export const HOW_TO_PLAY = `<div class="how">
   <div><b>2</b><span>People hop on at the bottom of the circle, onto a bus of their colour. If their bus is not there, they go round again.</span></div>
   <div><b>3</b><span>The number shows empty seats. At 0 the bus drives away.</span></div>
   <div><b>4</b><span>Dark buses with a ? show their colour when their road is clear.</span></div>
-  <div><b>5</b><span>You can send several buses at once. Keep a bay free! If every bay is full and nobody can hop on, you are out of room.</span></div>
+  <div><b>5</b><span>You can send several buses at once. If a bus wobbles and stays put, nobody could get on it yet. Try another bus, or Undo.</span></div>
 </div>`;

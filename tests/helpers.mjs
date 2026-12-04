@@ -21,3 +21,16 @@ export function placeBus(state, bus, bayIndex, filled = 0) {
   state.tick += 1;
   state.bays[bayIndex] = { id: bus.id, colour: bus.colour, capacity: bus.capacity, filled, arrivedAt: state.tick };
 }
+
+/** Put a bus in the first free bay and settle, bypassing the v11 dead-end refusal
+ *  (to build a stuck state, as an older save could hold). */
+export async function forceSend(session, id) {
+  const { settle } = await import("../js/game.js");
+  const s = session.state;
+  const bus = s.parked.find((b) => b.id === id);
+  s.parked = s.parked.filter((b) => b.id !== id);
+  s.tick += 1;
+  const bay = s.bays.findIndex((b) => b === null);
+  s.bays[bay] = { id: bus.id, colour: bus.colour, capacity: bus.capacity, filled: 0, arrivedAt: s.tick };
+  settle(s);
+}

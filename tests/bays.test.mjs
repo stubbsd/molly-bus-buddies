@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readText, loadCampaign, loadLevel } from "./helpers.mjs";
+import { readText, loadCampaign, loadLevel, forceSend } from "./helpers.mjs";
 import {
   initialState, applyMove, createSession, sessionTap, sessionUndo, legalMoves, tapProblem, isWon, isLost, keyOf,
   bayCountOf, occupiedBayCount, sessionTapAt, replayEvents,
@@ -71,14 +71,17 @@ const hand = (bays) => ({
   ],
 });
 
-test("with every bay full and nobody able to board, the next tap loses; Undo takes it back", () => {
+test("with every bay full and nobody able to board, the next tap loses; Undo takes it back", async () => {
   for (const n of [3, 4, 5]) {
     const s = createSession(hand(n));
     assert.equal(s.state.bays.length, n);
-    for (let k = 0; k < n; k++) {
+    for (let k = 0; k < n - 1; k++) {
       assert.equal(sessionTap(s, "r" + (k + 1)).moved, true, `${n} bays: tap ${k + 1}`);
       assert.equal(isLost(s.state), false);
     }
+    // v11: an empty red bus into the last bay, with no red left to board it, is refused.
+    assert.equal(sessionTap(s, "r" + n).problem, "nope");
+    await forceSend(s, "r" + n); // as an older save could hold
     assert.equal(occupiedBayCount(s.state), n, "all bays hold a bus at once");
     assert.equal(tapProblem(s.state, "b1"), "full");
     const r = sessionTap(s, "b1");

@@ -649,6 +649,7 @@ function tapBus(id) {
     D.shakes.set(id, performance.now());
     audio.play("shake", 0.4);
     if (r.problem === "busy") ui.setHint("Every bay is busy for a moment");
+    else if (r.problem === "nope") { ui.setHint("Not that one yet: nobody could get on it"); if (!D.pendingSettle) checkStuck(); }
     return;
   }
   audio.play("tap", 0.4);
@@ -684,9 +685,10 @@ function showOutOfRoom(delay) {
   loseTimer = setTimeout(() => {
     if (!session || !isLost(session.state)) return;
     ui.setHint("The loading bays are full");
-    ui.showCard("Out of room!", "Every loading bay is full. Have another go?", [
-      { label: "Try again", onClick: restartNow },
-      { label: "Undo", soft: true, onClick: undo },
+    ui.showCard("Out of room!", "Every loading bay is full. Undo the last bus?", [
+      { label: "Undo", onClick: undo },
+      { label: "Start again", soft: true, onClick: restartNow },
+      { label: "Levels", soft: true, onClick: openLevels },
     ], { variant: "lose" });
   }, delay);
 }
@@ -704,7 +706,12 @@ function afterSettle() {
 
 function checkStuck() {
   const stuck = isStuck(session.state);
-  if (stuck) ui.setHint("The loading bays are full");
+  if (stuck) {
+    const full = !session.state.bays.some((b) => b === null);
+    ui.setHint(full ? "The loading bays are full" : "No bus can help right now");
+    $("stuck-text").textContent = full ? "All the bays are full. Undo the last bus?" : "No one can get on now. Undo the last bus?";
+    $("stuck-undo").disabled = session.undoStack.length === 0;
+  }
   ui.setStuckVisible(stuck && keyOf(session.state) !== stuckDismissedKey);
 }
 
@@ -760,6 +767,7 @@ function openPause() {
 }
 
 async function openLevels() {
+  ui.setStuckVisible(false);
   save();
   index = index.length ? index : await loadIndex();
   ui.renderLevelGrid(index, progress, isUnlocked, (id) => startLevel(id));
@@ -793,6 +801,8 @@ $("btn-undo").addEventListener("click", undo);
 $("btn-restart").addEventListener("click", askRestart);
 $("btn-pause").addEventListener("click", openPause);
 $("stuck-undo").addEventListener("click", undo);
+$("stuck-restart").addEventListener("click", () => { ui.setStuckVisible(false); restartNow(); });
+$("stuck-levels").addEventListener("click", () => { ui.setStuckVisible(false); openLevels(); });
 $("stuck-keep").addEventListener("click", () => { stuckDismissedKey = keyOf(session.state); ui.setStuckVisible(false); });
 $("btn-play").addEventListener("click", () => startLevel(firstOpenLevel()));
 $("btn-levels").addEventListener("click", openLevels);

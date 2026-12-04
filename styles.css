@@ -188,6 +188,9 @@ body.landscape .controls { left: 50%; width: 50%; }
 .stuck p { margin: 0 0 10px; font-size: 20px; font-weight: 800; }
 .stuck .card-actions { flex-direction: row; justify-content: center; }
 .stuck .pill { min-width: 120px; font-size: 18px; }
+.stuck .pill-main { min-width: 220px; min-height: 56px; font-size: 22px; }
+.stuck .stuck-more { margin-top: 10px; gap: 8px; }
+.stuck .stuck-more .pill { min-width: 0; flex: 1; font-size: 16px; padding-left: 8px; padding-right: 8px; }
 
 /* Gentle "Out of room!" card: lower down so the full bays stay in view, buttons side by side */
 .overlay.lose { align-items: flex-end; background: rgba(31, 59, 44, .16); padding-bottom: calc(var(--sab) + 124px); }

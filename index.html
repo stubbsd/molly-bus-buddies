@@ -69,9 +69,13 @@
   </div>
 
   <div id="stuck" class="stuck" role="status" hidden>
-    <p>All the bays are full. Try Undo.</p>
+    <p id="stuck-text">No one can get on now. Undo the last bus?</p>
     <div class="card-actions">
-      <button id="stuck-undo" class="pill" type="button">Undo</button>
+      <button id="stuck-undo" class="pill pill-main" type="button">Undo last bus</button>
+    </div>
+    <div class="card-actions stuck-more">
+      <button id="stuck-restart" class="pill pill-soft" type="button">Start again</button>
+      <button id="stuck-levels" class="pill pill-soft" type="button">Levels</button>
       <button id="stuck-keep" class="pill pill-soft" type="button">Keep looking</button>
     </div>
   </div>

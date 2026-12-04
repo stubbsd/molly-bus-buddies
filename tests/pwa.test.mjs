@@ -18,7 +18,7 @@ test("manifest has name, start_url, standalone display and 192/512 icons", () =>
 
 test("sw.js has a versioned cache and precaches every local asset", () => {
   const sw = readText("sw.js");
-  assert.match(sw, /const VERSION = "bus-buddies-v10";/);
+  assert.match(sw, /const VERSION = "bus-buddies-v11";/);
   const list = JSON.parse(sw.match(/const PRECACHE = (\[[\s\S]*?\]);/)[1].replace(/,\s*\]/, "]"));
   for (const f of ["index.html", "styles.css", "manifest.webmanifest", "icons/apple-touch-icon.png", ...files("js"), ...files("levels"), ...files("icons"), ...files("audio")]) {
     assert.ok(list.includes(f), "precache missing " + f);
@@ -48,10 +48,12 @@ test("player-facing text has no harsh or US spellings", () => {
   assert.doesNotMatch(t, /game over|you lose|failed|\bcolor/i);
 });
 
-test("the out-of-room card is gentle: Try again and Undo only, no shop, coins, adverts or videos", () => {
+test("the out-of-room card is gentle: Undo first, then Start again and Levels; no shop, coins, adverts or videos", () => {
   const t = readText("js/main.js") + readText("index.html") + readText("js/ui.js");
   assert.match(t, /"Out of room!"/);
-  assert.match(t, /label: "Try again"/);
-  assert.match(t, /label: "Undo", soft: true/);
+  assert.match(t, /\{ label: "Undo", onClick: undo \},\s*\{ label: "Start again", soft: true, onClick: restartNow \},\s*\{ label: "Levels", soft: true, onClick: openLevels \}/);
+  assert.match(t, /id="stuck-undo"[^>]*>Undo last bus</);
+  assert.match(t, /id="stuck-restart"/);
+  assert.match(t, /id="stuck-levels"/);
   assert.doesNotMatch(t, /\b(coins?|shop|purchase|buy|advert|watch a video|VIP|£)\b/i);
 });

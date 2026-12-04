@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { initialState, applyMove, legalMoves, isStuck, createSession, sessionTapAt } from "../js/game.js";
+import { initialState, applyMove, legalMoves, isStuck, isUnblocked, tapProblem, clone, settle, createSession, sessionTapAt } from "../js/game.js";
 import { loadLevel as readLevel, analyseLevel } from "./solve.mjs";
 
 const BASE = process.argv[2] || "http://127.0.0.1:8765/";
@@ -71,15 +71,16 @@ async function shot(name) {
 async function idle() { for (let i = 0; i < 200; i++) { await sleep(200); if (!(await evaluate("window.__busBuddies.busy"))) return; } throw new Error("idle timeout: the board was still moving after 40s"); }
 const fresh = () => evaluate("localStorage.clear(); true");
 
-// A move list that leaves every bay occupied, with nobody on the ring able to hop on.
-function pathToFullBays(level) {
+// v11: a legal move list after which some free bus would strand the level (that tap is refused).
+function pathToRefusal(level) {
   const seen = new Set();
   const dfs = (st, path) => {
-    if (isStuck(st) || st.bays.every(Boolean)) return path;
-    if (path.length > 10) return null;
+    const nope = st.parked.find((b) => isUnblocked(b, st.parked) && tapProblem(st, b.id) === "nope");
+    if (nope) return { path, nope: nope.id, states: [] };
+    if (path.length > 8) return null;
     for (const b of legalMoves(st)) {
       const r = applyMove(st, b.id);
-      const k = JSON.stringify(r.state.bays) + r.state.parked.length + r.state.loop.join("");
+      const k = JSON.stringify(r.state.bays) + r.state.parked.map((x) => x.id).join() + r.state.loop.join("");
       if (seen.has(k)) continue; seen.add(k);
       const got = dfs(r.state, [...path, b.id]);
       if (got) return got;
@@ -88,6 +89,34 @@ function pathToFullBays(level) {
   };
   return dfs(initialState(level), []);
 }
+
+/** A saved game (as an older version could have left) that is stuck, with Undo history. */
+function stuckSave(level, path, nopeId) {
+  const undoStack = [];
+  let st = initialState(level);
+  for (const id of path) { undoStack.push(clone(st)); st = applyMove(st, id).state; }
+  undoStack.push(clone(st));
+  const s = clone(st);
+  const bus = s.parked.find((b) => b.id === nopeId);
+  s.parked = s.parked.filter((b) => b.id !== nopeId);
+  s.tick += 1;
+  s.bays[s.bays.indexOf(null)] = { id: bus.id, colour: bus.colour, capacity: bus.capacity, filled: 0, arrivedAt: s.tick };
+  settle(s);
+  if (!isStuck(s)) throw new Error("stuck save is not stuck");
+  return { soundMuted: true, completedLevels: [], currentLevel: level.id, inProgress: { levelId: level.id, state: s, undoStack, redoStack: [] } };
+}
+async function loadSave(save, w, h, dsf = 2) {
+  // Write the save before the app's own code runs (leaving a page saves its progress over it).
+  const { identifier } = await c.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `localStorage.setItem("mollysBusBuddies.v4", ${JSON.stringify(JSON.stringify(save))});`,
+  });
+  await go(BASE, w, h, dsf);
+  await c.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  await evaluate("document.getElementById('btn-play').click(); true");
+  await sleep(900);
+}
+const vis = (id) => evaluate(`!document.getElementById('${id}').hidden`);
+
 async function tapAll(ids) { for (const id of ids) { await evaluate(`window.__busBuddies.tap('${id}'); true`); await idle(); } }
 
 async function shotTo(dir, name) {
@@ -483,31 +512,64 @@ await shot("05-ipad-landscape-level1.png");
 // 6. last level on iPhone (the biggest jam in the 100-level campaign)
 await go(BASE + "?level=100", 390, 844); await sleep(1200);
 await shot("06-iphone-level100.png");
-// 7. bays full: the stuck banner, then sending one more bus out -> gentle out-of-room card
+// 7. v11: a bus that would strand the level wobbles and stays put; the stuck
+// screen (from an older save) offers Undo first; out of room offers Undo too.
 {
   const level = readLevel(49);
-  const fill = pathToFullBays(level);
+  const ref = pathToRefusal(level);
+  if (!ref) throw new Error("no refusal case on level 49");
   await go(BASE + "?level=49", 390, 844); await sleep(600);
-  await tapAll(fill);
-  await sleep(400);
-  console.log("level 49 fill-the-bays", fill.join(","), "-> stuck banner visible:", await evaluate("!document.getElementById('stuck').hidden"));
-  await shot("07-iphone-level49-bays-full.png");
+  await tapAll(ref.path);
+  const before = await evaluate("JSON.stringify(window.__busBuddies.state)");
+  if (MOTION_DIR) await evaluate("window.__refCap = window.__busBuddies.capture(1400); true");
+  await evaluate(`window.__busBuddies.tap('${ref.nope}'); true`);
+  if (MOTION_DIR) for (let i = 0; i < 12; i++) { await shotTo(MOTION_DIR, `refused-${String(i + 1).padStart(2, "0")}.png`); await sleep(60); }
+  await sleep(300);
+  const after = await evaluate("JSON.stringify(window.__busBuddies.state)");
+  const hint = await evaluate("document.getElementById('hint').textContent");
+  const stillParked = await evaluate(`window.__busBuddies.state.parked.some(b => b.id === '${ref.nope}')`);
+  console.log("level 49 refusal", ref.path.join(","), "then", ref.nope, "-> unchanged:", before === after, "stillParked:", stillParked, "hint:", hint, "stuck banner:", await vis("stuck"));
+  if (before !== after || !stillParked || !/nobody could get on/.test(hint)) throw new Error("refused tap did not leave the game unchanged with a gentle hint");
+  await shot("07-iphone-level49-refused-tap.png");
+
+  const save = stuckSave(level, ref.path, ref.nope);
+  await loadSave(save, 390, 844, 2);
+  const stuckShown = await vis("stuck");
+  const buttons = await evaluate("[...document.querySelectorAll('#stuck button')].map(b => b.textContent).join('/')");
+  console.log("stuck screen from save:", stuckShown, "buttons=" + buttons);
+  if (!stuckShown || !/^Undo last bus\/Start again\/Levels/.test(buttons)) throw new Error("stuck screen should show Undo first, then Start again and Levels");
+  await shot("07b-iphone-level49-stuck-undo.png");
+  // out of room from there: tap one more bus
   const st = await evaluate("window.__busBuddies.state");
-  const { isUnblocked } = await import("../js/game.js");
   const extra = st.parked.find((b) => isUnblocked(b, st.parked));
   await evaluate(`window.__busBuddies.tap('${extra.id}'); true`); await sleep(1300);
-  console.log("out of room card:", await evaluate("document.getElementById('card-title').textContent + ' | visible=' + !document.getElementById('overlay').hidden + ' | buttons=' + [...document.querySelectorAll('#card-actions button')].map(b => b.textContent).join('/')"));
+  const card = await evaluate("document.getElementById('card-title').textContent + ' | visible=' + !document.getElementById('overlay').hidden + ' | buttons=' + [...document.querySelectorAll('#card-actions button')].map(b => b.textContent).join('/')");
+  console.log("out of room card:", card);
+  if (!/Out of room! \| visible=true \| buttons=Undo\/Start again\/Levels/.test(card)) throw new Error("out-of-room card should offer Undo, Start again and Levels");
   await shot("08-iphone-level49-out-of-room.png");
-  await evaluate("[...document.querySelectorAll('#card-actions button')].find(b => b.textContent === 'Undo').click(); true"); await sleep(300);
-  console.log("after Undo: lost=", await evaluate("!!window.__busBuddies.state.lost"), "card hidden=", await evaluate("document.getElementById('overlay').hidden"));
-  await go(BASE + "?level=49", 820, 1180); await sleep(600);
-  await tapAll(fill);
+  await evaluate("[...document.querySelectorAll('#card-actions button')].find(b => b.textContent === 'Undo').click(); true"); await sleep(400);
+  console.log("after card Undo: lost=", await evaluate("!!window.__busBuddies.state.lost"), "card hidden=", await evaluate("document.getElementById('overlay').hidden"), "stuck banner=", await vis("stuck"));
+  // Undo the last bus from the stuck screen
+  if (MOTION_DIR) for (let i = 0; i < 4; i++) { await shotTo(MOTION_DIR, `undo-${String(i + 1).padStart(2, "0")}.png`); await sleep(120); }
+  await evaluate("document.getElementById('stuck-undo').click(); true");
+  if (MOTION_DIR) for (let i = 4; i < 16; i++) { await shotTo(MOTION_DIR, `undo-${String(i + 1).padStart(2, "0")}.png`); await sleep(120); }
+  await sleep(300);
+  const s2 = await evaluate("window.__busBuddies.state");
+  const legal2 = legalMoves(s2);
+  console.log("after stuck Undo: stuck banner=", await vis("stuck"), "stuck=", isStuck(s2), "legal moves=", legal2.map((b) => b.id).join(","), "refused bus parked again:", s2.parked.some((b) => b.id === ref.nope));
+  if (isStuck(s2) || !legal2.length || (await vis("stuck"))) throw new Error("Undo from the stuck screen did not give back a playable level");
+  await evaluate(`window.__busBuddies.tap('${legal2[0].id}'); true`); await sleep(500);
+  const moved = await evaluate(`!window.__busBuddies.state.parked.some(b => b.id === '${legal2[0].id}')`);
+  console.log("tap after Undo moved a bus:", moved);
+  if (!moved) throw new Error("could not play on after Undo");
+  // iPad shots of the out-of-room card
+  await loadSave(save, 820, 1180, 2);
   await evaluate(`window.__busBuddies.tap('${extra.id}'); true`); await sleep(1300);
   await shot("08b-ipad-level49-out-of-room.png");
-  await go(BASE + "?level=49", 1180, 820); await sleep(600);
-  await tapAll(fill);
+  await loadSave(save, 1180, 820, 2);
   await evaluate(`window.__busBuddies.tap('${extra.id}'); true`); await sleep(1300);
   await shot("08c-ipad-landscape-level49-out-of-room.png");
+  await go(BASE, 390, 844); await fresh();
 }
 // small screen fit (late jam on an iPhone SE)
 await go(BASE + "?level=100", 375, 667); await sleep(1000);
