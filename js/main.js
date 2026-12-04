@@ -237,6 +237,53 @@ function nearDoor(p) {
   return g >= -3 && g <= 40;
 }
 
+const EXIT_PAST = 40; // degrees past the exit that still count as "at the exit"
+/** True once this ring person has reached the bottom exit: inside the door band
+ *  (-3..40 degrees) or already further past it (a long frame carried them by). */
+function reachedExit(p) {
+  if (!p || !L) return true;
+  const per = D.persons.get(p.pid);
+  if (!per) return true;
+  if (per.merging) return false;
+  const g = doorGap(p);
+  if (g >= -3) return true;
+  // Long frame: compare with where this person was at the previous frame. If the
+  // exit (gap 0) lies between the two, they crossed it even though they are now
+  // far past it (gap wrapped round to nearly -180).
+  if (per.prevGap != null && per.prevGap < -3) {
+    const travel = ((g - per.prevGap) % 360 + 360) % 360;
+    const toExit = ((0 - per.prevGap) % 360 + 360) % 360;
+    if (travel > 0 && travel < 180 && toExit <= travel) return true;
+  }
+  return false;
+}
+
+/** Remember each ring person's gap to the exit, for crossing checks after a long frame. */
+function rememberGaps() {
+  for (const p of D.loop) {
+    const per = D.persons.get(p.pid);
+    if (per && !per.merging && per.mode === "l") per.prevGap = doorGap(p);
+  }
+}
+
+/**
+ * Index in D.loop of the next person to be served at the exit: the one who passed
+ * it earliest but is still within EXIT_PAST degrees (they get served first), else
+ * the one closest to reaching it. Loop index grows backwards round the ring.
+ */
+function exitStartIndex() {
+  let past = -1, pastG = -Infinity, up = -1, upG = -Infinity;
+  D.loop.forEach((p, i) => {
+    const per = D.persons.get(p.pid);
+    if (!per || per.merging || per.mode !== "l") return;
+    const g = doorGap(p);
+    if (g >= -3 && g <= EXIT_PAST) { if (g > pastG) { pastG = g; past = i; } }
+    else if (g < -3) { if (g > upG) { upG = g; up = i; } }
+  });
+  if (past >= 0) return past;
+  return up >= 0 ? up : 0;
+}
+
 function personAtDoor() {
   let best = null, bestD = Infinity;
   for (const p of D.loop) {
@@ -370,34 +417,16 @@ function worldNow() {
   return replayEvents(D.base, D.done);
 }
 
-function step(now, dt) {
-  const speed = RM() ? 0.15 : 1;
-  const slots = slotsOf();
-  // The ring never waits: it turns at one constant speed whatever the buses are
-  // doing (drive in, board, leave). Events wait for the ring, not the other way round.
-  if (RM()) spinClockClear();
-  else D.spin = spinAt(now);
-
-  // Play settle events against the moving conveyor. Taps can arrive while earlier
-  // buses are still driving in or boarding: the engine has already settled them in
-  // order, and here they simply queue up in that same order.
-  while (D.events.length && now >= D.nextAt) {
+function playEvents(now, speed) {
+  // Play settle events. v10: the engine lists boards in the order people cross the
+  // bottom exit, starting from the next person to reach it when the bus was tapped.
+  // Skips change nothing (the loop keeps its spatial order). A board happens when
+  // that person reaches the exit, or is still just past it; if a long frame carried
+  // them well past, they board straight away rather than being missed.
+  while (D.events.length) {
     const e = D.events[0];
-    // Someone can step on once their bus is mostly in (it finishes parking while they walk).
-    const arriving = D.ghosts.some((g) => g.kind === "toBay" && g.bay === e.bay && (now - g.t0) / g.dur < 0.5);
     if (e.type === "skip") {
-      if (RM()) {
-        for (let i = 0; i < e.n; i++) D.loop.push(D.loop.shift());
-        D.skip = null; D.nextAt = now;
-      } else {
-        if (!D.skip) {
-          if (!nearDoor(D.loop[0])) break;
-          D.skip = { n: e.n, start: D.spin };
-        }
-        if (D.spin < D.skip.start + e.n) break;
-        for (let i = 0; i < e.n; i++) D.loop.push(D.loop.shift());
-        D.skip = null; D.nextAt = now;
-      }
+      // nothing to move
     } else if (e.type === "enter") {
       if (D.queue.length) {
         const p = D.queue.shift();
@@ -405,17 +434,18 @@ function step(now, dt) {
         if (per) per.merging = true;
         D.loop.push(p);
       }
-      D.nextAt = now;
     } else if (e.type === "board") {
+      // Someone can step on once their bus is mostly in (it finishes parking while they walk).
+      const arriving = D.ghosts.some((g) => g.kind === "toBay" && g.bay === e.bay && now >= g.t0 && (now - g.t0) / g.dur < 0.5);
       if (arriving) break;
       if (!D.loop.length) { D.done.push(D.events.shift()); continue; }
-      if (!RM() && !nearDoor(D.loop[0])) break;
-      const p = D.loop.shift();
+      const at = Math.min(e.at ?? 0, D.loop.length - 1);
+      const p = D.loop[at];
+      if (!RM() && !reachedExit(p)) break;
+      D.loop.splice(at, 1);
       const per = D.persons.get(p.pid); per.mode = "f"; per.merging = false;
-      const pose = { x: per.x, y: per.y };
-      D.flyers.push({ pid: p.pid, colour: p.colour, x0: pose.x, y0: pose.y, x: pose.x, y: pose.y, t0: now, dur: T.hop * speed, bay: e.bay });
+      D.flyers.push({ pid: p.pid, colour: p.colour, x0: per.x, y0: per.y, x: per.x, y: per.y, t0: now, dur: T.hop * speed, bay: e.bay });
       if (D.bays[e.bay]) D.bays[e.bay].pending++;
-      D.nextAt = now + T.boardGap * speed;
     } else if (e.type === "depart") {
       if (D.ghosts.some((g) => g.kind === "toBay" && g.bay === e.bay) || D.flyers.some((f) => f.bay === e.bay)) break;
       const b = D.bays[e.bay];
@@ -427,6 +457,16 @@ function step(now, dt) {
     }
     D.done.push(D.events.shift());
   }
+}
+
+function step(now, dt) {
+  const speed = RM() ? 0.15 : 1;
+  const slots = slotsOf();
+  // The ring never waits: it turns at one constant speed whatever the buses are
+  // doing (drive in, board, leave). Events wait for the ring, not the other way round.
+  if (RM()) spinClockClear();
+  else D.spin = spinAt(now);
+
   if (!D.events.length && !D.skip) {
     while (D.spin >= slots) {
       D.spin -= slots;
@@ -459,7 +499,9 @@ function step(now, dt) {
   }
   D.ghosts = D.ghosts.filter((g) => !g.done);
   movePeople(dt);
+  playEvents(now, speed);
   stepArmLens(dt);
+  rememberGaps(); // gaps at the end of this frame, for the long-frame crossing check
   for (const c of D.confetti) { c.vy += 600 * dt; c.x += c.vx * dt; c.y += c.vy * dt; c.life -= dt; }
   D.confetti = D.confetti.filter((c) => c.life > 0);
   if (D.pendingSettle && !busy()) { D.pendingSettle = false; afterSettle(); }
@@ -602,7 +644,7 @@ function tapBus(id) {
   if (!session || ui.cardOpen() || isWon(session.state) || isLost(session.state)) return;
   const bus = session.state.parked.find((b) => b.id === id);
   if (!bus) return;
-  const r = sessionTapAt(session, id, worldNow());
+  const r = sessionTapAt(session, id, worldNow(), exitStartIndex());
   if (!r.moved) {
     D.shakes.set(id, performance.now());
     audio.play("shake", 0.4);

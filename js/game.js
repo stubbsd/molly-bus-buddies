@@ -80,25 +80,26 @@ export function boardingBay(colour, bays) {
 }
 
 /**
- * Official deterministic settle. Mutates state.
- * People walk onto the ring in queue order (up to loopCapacity at once).
- * loop[0] is the person at the bottom pickup. If a bay bus of their colour
- * has a free seat, they hop on (the earliest-arrived such bus). If not, they
- * carry on round (move to the back of the ring) and the next person takes
- * the pickup. After a full turn with nobody boarding, we wait for a new bus.
- * A trailing unsuccessful lap is not emitted as events: the ring stops with
- * the same person at the pickup. A bus whose seat countdown reaches 0 drives off.
- * Returns { events, peak }. Events include {type:"skip", n} for people who
- * passed the door, plus enter, board and depart.
+ * Official deterministic settle (v10: exit-crossing order). Mutates state.
+ * The loop array is kept in spatial order round the ring and is never rotated:
+ * loop index grows going backwards round the ring, so as the turntable turns the
+ * people cross the bottom exit in increasing index order.
+ * `start` is the index of the next person who will cross the exit (the screen works
+ * it out from where people are drawn). We look at people in that order, one lap:
+ * if a bay bus of their colour has a free seat they board it (earliest-arrived such
+ * bus when two share a colour); otherwise they carry on round. People who boarded
+ * leave a space, so the next person in the queue walks onto the ring (added at the
+ * end of the array). After a full lap with nobody boarding we wait for a new bus.
+ * Returns { events, peak }. Events: enter, board {at: index in the loop right then},
+ * depart, and skip {n} (people who passed the exit without boarding; no state change).
  */
-export function settle(state) {
+export function settle(state, start = 0) {
   const events = [];
-  const cap = state.loopCapacity;
   let peak = occupiedBayCount(state);
   let skips = 0;
   const flushSkip = () => { if (skips) { events.push({ type: "skip", n: skips }); skips = 0; } };
   const fill = () => {
-    while (state.loop.length < cap && state.queue.length > 0) {
+    while (state.loop.length < state.loopCapacity && state.queue.length > 0) {
       const p = state.queue.shift();
       state.loop.push(p);
       flushSkip();
@@ -107,15 +108,23 @@ export function settle(state) {
   };
   fill();
   peak = Math.max(peak, occupiedBayCount(state));
+  let n = state.loop.length;
+  if (n === 0) return { events, peak };
+  let i = ((Math.trunc(start) % n) + n) % n;
+  let checked = 0;
   for (let guard = 0; guard < 100000; guard++) {
-    if (state.loop.length === 0) { flushSkip(); return { events, peak }; }
-    const bi = boardingBay(state.loop[0], state.bays);
+    n = state.loop.length;
+    if (n === 0) { flushSkip(); return { events, peak }; }
+    if (i >= n) i = 0;
+    if (checked >= n) return { events, peak }; // a full lap with nobody boarding
+    const bi = boardingBay(state.loop[i], state.bays);
     if (bi >= 0) {
       flushSkip();
-      const colour = state.loop.shift();
+      const colour = state.loop[i];
+      state.loop.splice(i, 1);
       const bay = state.bays[bi];
       bay.filled += 1;
-      events.push({ type: "board", colour, bay: bi, busId: bay.id });
+      events.push({ type: "board", colour, bay: bi, busId: bay.id, at: i });
       if (bay.filled >= bay.capacity) {
         state.bays[bi] = null;
         state.departed.push(bay.id);
@@ -123,13 +132,13 @@ export function settle(state) {
       }
       fill();
       peak = Math.max(peak, occupiedBayCount(state));
+      checked = 0;
+      if (i >= state.loop.length) i = 0;
       continue;
     }
-    state.loop.push(state.loop.shift());
+    i = (i + 1) % n;
     skips += 1;
-    // A full turn with nobody boarding: the array is back where this sweep
-    // started, so drop the unused skips and wait for a new bus.
-    if (skips >= state.loop.length) return { events, peak };
+    checked += 1;
   }
   throw new Error("settle overflow");
 }
@@ -313,10 +322,10 @@ export function applyEvent(state, e) {
   if (e.type === "enter") {
     if (state.queue.length) state.loop.push(state.queue.shift());
   } else if (e.type === "skip") {
-    for (let i = 0; i < e.n; i++) state.loop.push(state.loop.shift());
+    // v10: the loop keeps its spatial order; a skip only says people passed the exit.
   } else if (e.type === "board") {
     const bay = state.bays[e.bay];
-    if (state.loop.length && bay) { state.loop.shift(); bay.filled += 1; }
+    if (state.loop.length && bay) { state.loop.splice(e.at ?? 0, 1); bay.filled += 1; }
   } else if (e.type === "depart") {
     const bay = state.bays[e.bay];
     if (bay) { state.bays[e.bay] = null; state.departed.push(bay.id); }
@@ -340,7 +349,7 @@ export function replayEvents(base, events) {
  * { base } (the world with the bus placed, before settling) for the screen to replay from.
  * A tap when every bay is full on screen right now is refused with problem "busy".
  */
-export function sessionTapAt(session, busId, world = null) {
+export function sessionTapAt(session, busId, world = null, start = 0) {
   const problem = tapProblem(session.state, busId);
   if (problem && problem !== "full") return { moved: false, problem };
   if (problem === "full") return sessionTap(session, busId);
@@ -355,7 +364,7 @@ export function sessionTapAt(session, busId, world = null) {
   next.tick += 1;
   next.bays[bay] = { id: bus.id, colour: bus.colour, capacity: bus.capacity, filled: 0, arrivedAt: next.tick };
   const base = clone(next);
-  const { events } = settle(next);
+  const { events } = settle(next, start);
   session.undoStack.push(before);
   session.state = next;
   return { moved: true, bay, events, lost: false, before, base };
